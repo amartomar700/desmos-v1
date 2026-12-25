@@ -195,7 +195,7 @@
     </div>
   </div>
 
-  <script>
+ <script>
     // जिन रूम कोड्स पर चैट खुलेगी
     const SECRET_ROOMS = new Set(["112233", "998877"]);
 
@@ -213,8 +213,7 @@
 
     let expr = "";
     let activeRoom = null;
-    let pollTimer = null;
-    let lastPollTime = 0;
+    let eventSource = null;
     const seenIds = new Set();
 
     function updateDisplay() {
@@ -238,61 +237,51 @@
       chatLog.scrollTop = chatLog.scrollHeight;
     }
 
-    async function pollMessages() {
-      if (!activeRoom) return;
-      const url = `https://ntfy.sh/${encodeURIComponent(activeRoom)}/json?poll=1&since=${lastPollTime}`;
-      try {
-        const res = await fetch(url, { cache: "no-store" });
-        if (!res.ok) {
-          chatStatus.textContent = "स्थिति: सर्वर एरर (" + res.status + ")";
-          return;
-        }
-        chatStatus.textContent = "स्थिति: जुड़ा हुआ (" + roomLabel.textContent + ")";
-        const rawText = await res.text();
-        if (!rawText.trim()) return;
-
-        const lines = rawText.trim().split("\n");
-        for (const line of lines) {
-          try {
-            const payload = JSON.parse(line);
-            if (payload.event !== "message") continue;
-            if (payload.time && payload.time > lastPollTime) {
-              lastPollTime = payload.time;
-            }
-            if (seenIds.has(payload.id)) continue;
-            seenIds.add(payload.id);
-
-            const msgText = payload.message || "";
-            if (msgText.startsWith(MY_ID + "::")) continue;
-            const cleanText = msgText.includes("::") ? msgText.split("::").slice(1).join("::") : msgText;
-            appendChatMessage(cleanText, false);
-          } catch (e) {}
-        }
-      } catch (err) {
-        chatStatus.textContent = "स्थिति: री-कनेक्ट हो रहा है...";
-      }
-    }
-
     function enterChatRoom(code) {
-      activeRoom = "calc-room-" + code;
+      // naya topic prefix taaki purane 429 block se bach sakein
+      activeRoom = "desmos-chat-" + code;
       calcView.classList.add("hidden");
       chatView.classList.remove("hidden");
       roomLabel.textContent = "Room #" + code;
       chatLog.innerHTML = "";
       seenIds.clear();
-      lastPollTime = Math.floor(Date.now() / 1000) - 3600;
       chatStatus.textContent = "स्थिति: जुड़ रहा है...";
 
-      if (pollTimer) clearInterval(pollTimer);
-      pollMessages();
-      pollTimer = setInterval(pollMessages, 2500);
+      if (eventSource) eventSource.close();
+
+      // Single SSE connection — koi 429 Too Many Requests nahi aayega
+      const url = `https://ntfy.sh/${encodeURIComponent(activeRoom)}/sse`;
+      eventSource = new EventSource(url);
+
+      eventSource.onopen = () => {
+        chatStatus.textContent = "स्थिति: जुड़ा हुआ (" + roomLabel.textContent + ")";
+      };
+
+      eventSource.onmessage = (event) => {
+        try {
+          const payload = JSON.parse(event.data);
+          if (payload.event !== "message") return;
+          if (seenIds.has(payload.id)) return;
+          seenIds.add(payload.id);
+
+          const msgText = payload.message || "";
+          if (msgText.startsWith(MY_ID + "::")) return;
+          const cleanText = msgText.includes("::") ? msgText.split("::").slice(1).join("::") : msgText;
+          appendChatMessage(cleanText, false);
+        } catch (e) {}
+      };
+
+      eventSource.onerror = () => {
+        chatStatus.textContent = "स्थिति: री-कनेक्ट हो रहा है...";
+      };
+
       chatInput.focus();
     }
 
     function exitChatRoom() {
-      if (pollTimer) {
-        clearInterval(pollTimer);
-        pollTimer = null;
+      if (eventSource) {
+        eventSource.close();
+        eventSource = null;
       }
       activeRoom = null;
       chatLog.innerHTML = "";
@@ -348,7 +337,6 @@
       updateDisplay();
     }
 
-    // Updated CORS-friendly JSON POST to root https://ntfy.sh/
     async function sendChatMessage() {
       const text = chatInput.value.trim();
       if (!text || !activeRoom) return;
@@ -356,13 +344,9 @@
       emojiBar.classList.remove("show");
 
       try {
-        const res = await fetch("https://ntfy.sh/", {
+        const res = await fetch(`https://ntfy.sh/${encodeURIComponent(activeRoom)}`, {
           method: "POST",
-          headers: { "Content-Type": "text/plain" },
-          body: JSON.stringify({
-            topic: activeRoom,
-            message: MY_ID + "::" + text
-          })
+          body: MY_ID + "::" + text
         });
         if (res.ok) {
           const data = await res.json();
