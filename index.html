@@ -208,7 +208,6 @@
     const chatInput = document.getElementById("chatInput");
     const emojiBar = document.getElementById("emojiBar");
 
-    // हर डिवाइस का एक यूनिक छोटा ID ताकि अपने भेजे हुए मैसेज अलग दिखें और डुप्लिकेट न हों
     const MY_ID = localStorage.getItem("calc_chat_uid") || ("U" + Math.random().toString(36).slice(2, 6).toUpperCase());
     localStorage.setItem("calc_chat_uid", MY_ID);
 
@@ -264,10 +263,7 @@
             seenIds.add(payload.id);
 
             const msgText = payload.message || "";
-            if (msgText.startsWith(MY_ID + "::")) {
-              // अपना ही मैसेज पहले से दिख चुका है, दोबारा मत दिखाओ
-              continue;
-            }
+            if (msgText.startsWith(MY_ID + "::")) continue;
             const cleanText = msgText.includes("::") ? msgText.split("::").slice(1).join("::") : msgText;
             appendChatMessage(cleanText, false);
           } catch (e) {}
@@ -284,7 +280,7 @@
       roomLabel.textContent = "Room #" + code;
       chatLog.innerHTML = "";
       seenIds.clear();
-      lastPollTime = Math.floor(Date.now() / 1000) - 3600; // पिछले 1 घंटे के मैसेज
+      lastPollTime = Math.floor(Date.now() / 1000) - 3600;
       chatStatus.textContent = "स्थिति: जुड़ रहा है...";
 
       if (pollTimer) clearInterval(pollTimer);
@@ -352,6 +348,7 @@
       updateDisplay();
     }
 
+    // Updated CORS-friendly JSON POST to root https://ntfy.sh/
     async function sendChatMessage() {
       const text = chatInput.value.trim();
       if (!text || !activeRoom) return;
@@ -359,9 +356,13 @@
       emojiBar.classList.remove("show");
 
       try {
-        const res = await fetch("https://ntfy.sh/" + encodeURIComponent(activeRoom), {
+        const res = await fetch("https://ntfy.sh/", {
           method: "POST",
-          body: MY_ID + "::" + text
+          headers: { "Content-Type": "text/plain" },
+          body: JSON.stringify({
+            topic: activeRoom,
+            message: MY_ID + "::" + text
+          })
         });
         if (res.ok) {
           const data = await res.json();
