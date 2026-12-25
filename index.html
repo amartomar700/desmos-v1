@@ -4,6 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Calculator</title>
+  <!-- MQTT.js library WebSocket ke liye (no CORS, no 429) -->
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
   <style>
     body {
       font-family: Arial, sans-serif;
@@ -195,7 +197,7 @@
     </div>
   </div>
 
- <script>
+  <script>
     // जिन रूम कोड्स पर चैट खुलेगी
     const SECRET_ROOMS = new Set(["112233", "998877"]);
 
@@ -212,8 +214,8 @@
     localStorage.setItem("calc_chat_uid", MY_ID);
 
     let expr = "";
-    let activeRoom = null;
-    let eventSource = null;
+    let activeTopic = null;
+    let mqttClient = null;
     const seenIds = new Set();
 
     function updateDisplay() {
@@ -238,8 +240,7 @@
     }
 
     function enterChatRoom(code) {
-      // naya topic prefix taaki purane 429 block se bach sakein
-      activeRoom = "desmos-chat-" + code;
+      activeTopic = "amartomar/desmos/v1/room/" + code;
       calcView.classList.add("hidden");
       chatView.classList.remove("hidden");
       roomLabel.textContent = "Room #" + code;
@@ -247,43 +248,66 @@
       seenIds.clear();
       chatStatus.textContent = "स्थिति: जुड़ रहा है...";
 
-      if (eventSource) eventSource.close();
+      if (mqttClient) {
+        mqttClient.end(true);
+        mqttClient = null;
+      }
 
-      // Single SSE connection — koi 429 Too Many Requests nahi aayega
-      const url = `https://ntfy.sh/${encodeURIComponent(activeRoom)}/sse`;
-      eventSource = new EventSource(url);
+      if (typeof mqtt === "undefined") {
+        chatStatus.textContent = "स्थिति: MQTT लोड नहीं हुआ, इंटरनेट चेक करें।";
+        return;
+      }
 
-      eventSource.onopen = () => {
-        chatStatus.textContent = "स्थिति: जुड़ा हुआ (" + roomLabel.textContent + ")";
-      };
+      // Free public WebSocket MQTT broker (zero CORS issues)
+      mqttClient = mqtt.connect("wss://broker.emqx.io:8084/mqtt", {
+        clientId: "desmos_" + MY_ID + "_" + Math.random().toString(16).slice(2, 6),
+        clean: true,
+        connectTimeout: 8000,
+        reconnectPeriod: 2000
+      });
 
-      eventSource.onmessage = (event) => {
+      mqttClient.on("connect", () => {
+        mqttClient.subscribe(activeTopic, (err) => {
+          if (!err) {
+            chatStatus.textContent = "स्थिति: जुड़ा हुआ (" + roomLabel.textContent + ")";
+          } else {
+            chatStatus.textContent = "स्थिति: रूम से जुड़ने में दिक्कत।";
+          }
+        });
+      });
+
+      mqttClient.on("message", (topic, message) => {
+        if (topic !== activeTopic) return;
         try {
-          const payload = JSON.parse(event.data);
-          if (payload.event !== "message") return;
-          if (seenIds.has(payload.id)) return;
-          seenIds.add(payload.id);
+          const payload = JSON.parse(message.toString());
+          if (payload.id && seenIds.has(payload.id)) return;
+          if (payload.id) seenIds.add(payload.id);
 
-          const msgText = payload.message || "";
-          if (msgText.startsWith(MY_ID + "::")) return;
-          const cleanText = msgText.includes("::") ? msgText.split("::").slice(1).join("::") : msgText;
-          appendChatMessage(cleanText, false);
-        } catch (e) {}
-      };
+          if (payload.sender === MY_ID) return; // अपना मैसेज दोबारा मत दिखाओ
+          appendChatMessage(payload.text, false);
+        } catch (e) {
+          // fallback plain text
+          appendChatMessage(message.toString(), false);
+        }
+      });
 
-      eventSource.onerror = () => {
+      mqttClient.on("reconnect", () => {
         chatStatus.textContent = "स्थिति: री-कनेक्ट हो रहा है...";
-      };
+      });
+
+      mqttClient.on("error", () => {
+        chatStatus.textContent = "स्थिति: कनेक्शन एरर, री-कनेक्ट हो रहा है...";
+      });
 
       chatInput.focus();
     }
 
     function exitChatRoom() {
-      if (eventSource) {
-        eventSource.close();
-        eventSource = null;
+      if (mqttClient) {
+        mqttClient.end(true);
+        mqttClient = null;
       }
-      activeRoom = null;
+      activeTopic = null;
       chatLog.innerHTML = "";
       chatInput.value = "";
       emojiBar.classList.remove("show");
@@ -337,27 +361,33 @@
       updateDisplay();
     }
 
-    async function sendChatMessage() {
+    function sendChatMessage() {
       const text = chatInput.value.trim();
-      if (!text || !activeRoom) return;
-      chatInput.value = "";
-      emojiBar.classList.remove("show");
+      if (!text || !activeTopic) return;
+      if (!mqttClient || !mqttClient.connected) {
+        appendChatMessage("स्थिति: अभी कनेक्ट हो रहा है, एक सेकंड रुकें...", true);
+        return;
+      }
 
-      try {
-        const res = await fetch(`https://ntfy.sh/${encodeURIComponent(activeRoom)}`, {
-          method: "POST",
-          body: MY_ID + "::" + text
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (data && data.id) seenIds.add(data.id);
+      const msgId = Date.now() + "_" + Math.random().toString(36).slice(2, 6);
+      seenIds.add(msgId);
+
+      const payload = JSON.stringify({
+        id: msgId,
+        sender: MY_ID,
+        text: text
+      });
+
+      mqttClient.publish(activeTopic, payload, { qos: 0 }, (err) => {
+        if (!err) {
           appendChatMessage("आप: " + text, true);
         } else {
-          appendChatMessage("त्रुटि: HTTP " + res.status, true);
+          appendChatMessage("भेजने में एरर: " + err.message, true);
         }
-      } catch (err) {
-        appendChatMessage("नेटवर्क एरर: " + err.message, true);
-      }
+      });
+
+      chatInput.value = "";
+      emojiBar.classList.remove("show");
     }
 
     document.querySelectorAll("button.key").forEach((btn) => {
