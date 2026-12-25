@@ -222,6 +222,26 @@
       border-color: #3b82f6;
       border-radius: 12px 12px 2px 12px;
     }
+    .msg img.chat-img {
+      max-width: 210px;
+      max-height: 220px;
+      border-radius: 8px;
+      display: block;
+      margin-top: 4px;
+      cursor: pointer;
+    }
+    .file-card {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: #e2e8f0;
+      text-decoration: none;
+      background: rgba(15, 23, 42, 0.45);
+      padding: 6px 10px;
+      border-radius: 8px;
+      font-size: 13px;
+      margin-top: 2px;
+    }
     .emoji-bar {
       display: none;
       gap: 10px;
@@ -241,7 +261,7 @@
       border-top: 1px solid #334155;
       align-items: center;
     }
-    .chat-row input {
+    .chat-row input[type="text"] {
       flex: 1;
       padding: 10px 12px;
       border: 1px solid #475569;
@@ -250,9 +270,10 @@
       color: #f8fafc;
       font-size: 14px;
       outline: none;
+      min-width: 0;
     }
     .send-btn {
-      padding: 10px 15px;
+      padding: 10px 14px;
       background: #10b981;
       color: #fff;
       border: none;
@@ -303,7 +324,7 @@
     <!-- 2. ROOM CODE & PASSWORD BOX -->
     <div id="authBox" class="hidden">
       <h3>DESMOS Secure Room</h3>
-      <p>Sirf wahi log message padh payenge jinke paas exact Room Code aur Password hoga.</p>
+      <p>Sirf wahi log message aur attachment dekh payenge jinke paas exact Room Code aur Password hoga.</p>
 
       <div class="field-group">
         <label for="inputName">Aapka Naam</label>
@@ -354,15 +375,16 @@
       </div>
 
       <div class="chat-row">
-        <button class="icon-action" type="button" onclick="toggleEmoji()">😊</button>
-        <input id="chatInput" type="text" placeholder="Encrypted message..." />
+        <input id="fileInput" type="file" accept="image/*,.pdf,.txt,.doc,.docx" class="hidden" />
+        <button id="attachBtn" class="icon-action" type="button" title="Attach photo or file">📎</button>
+        <button class="icon-action" type="button" onclick="toggleEmoji()" title="Emoji">😊</button>
+        <input id="chatInput" type="text" placeholder="Message..." />
         <button id="sendChatBtn" class="send-btn" type="button">Send</button>
       </div>
     </div>
   </div>
 
   <script>
-    // Secret unlock codes on calculator that open the Room/Password box
     const UNLOCK_CODES = new Set(["112233", "998877", "12345"]);
 
     const calcView = document.getElementById("calcView");
@@ -376,6 +398,7 @@
     const chatLog = document.getElementById("chatLog");
     const chatInput = document.getElementById("chatInput");
     const emojiBar = document.getElementById("emojiBar");
+    const fileInput = document.getElementById("fileInput");
 
     const inputName = document.getElementById("inputName");
     const inputRoom = document.getElementById("inputRoom");
@@ -391,7 +414,7 @@
     let mqttClient = null;
     const seenIds = new Set();
 
-    // --- AES-256-GCM Encryption Helpers (Requires HTTPS / GitHub Pages) ---
+    // --- AES-256-GCM Encryption Helpers ---
     async function deriveKey(password, roomCode) {
       const enc = new TextEncoder();
       const baseKey = await crypto.subtle.importKey(
@@ -415,6 +438,16 @@
       );
     }
 
+    function arrayBufferToBase64(buffer) {
+      const bytes = new Uint8Array(buffer);
+      let binary = "";
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+      }
+      return btoa(binary);
+    }
+
     async function encryptText(plainText, password, roomCode) {
       const enc = new TextEncoder();
       const key = await deriveKey(password, roomCode);
@@ -423,19 +456,21 @@
       const combined = new Uint8Array(iv.length + cipher.byteLength);
       combined.set(iv, 0);
       combined.set(new Uint8Array(cipher), iv.length);
-      return btoa(String.fromCharCode(...combined));
+      return arrayBufferToBase64(combined.buffer);
     }
 
     async function decryptText(base64Str, password, roomCode) {
       try {
         const key = await deriveKey(password, roomCode);
-        const bytes = Uint8Array.from(atob(base64Str), c => c.charCodeAt(0));
+        const binary = atob(base64Str);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
         const iv = bytes.slice(0, 12);
         const data = bytes.slice(12);
         const plainBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, data);
         return new TextDecoder().decode(plainBuf);
       } catch (e) {
-        return null; // Wrong password
+        return null;
       }
     }
 
@@ -452,7 +487,7 @@
       chatLog.scrollTop = chatLog.scrollHeight;
     }
 
-    function appendChatMessage(text, senderName, isMe = false) {
+    function appendMessageObj(obj, senderName, isMe = false) {
       const wrap = document.createElement("div");
       wrap.className = "msg-wrap" + (isMe ? " me" : "");
       const meta = document.createElement("div");
@@ -461,7 +496,30 @@
       meta.textContent = (isMe ? "You" : senderName) + " • " + time;
       const bubble = document.createElement("div");
       bubble.className = "msg";
-      bubble.textContent = text;
+
+      if (obj.kind === "file") {
+        if (obj.mime && obj.mime.startsWith("image/")) {
+          const img = document.createElement("img");
+          img.className = "chat-img";
+          img.src = obj.dataUrl;
+          img.alt = obj.fileName || "image";
+          img.onclick = () => {
+            const w = window.open("");
+            w.document.write('<img src="' + obj.dataUrl + '" style="max-width:100%;">');
+          };
+          bubble.appendChild(img);
+        } else {
+          const a = document.createElement("a");
+          a.className = "file-card";
+          a.href = obj.dataUrl;
+          a.download = obj.fileName || "attachment";
+          a.textContent = "📄 " + (obj.fileName || "Download file");
+          bubble.appendChild(a);
+        }
+      } else {
+        bubble.textContent = obj.text || "";
+      }
+
       wrap.appendChild(meta);
       wrap.appendChild(bubble);
       chatLog.appendChild(wrap);
@@ -490,6 +548,7 @@
       activePass = "";
       chatLog.innerHTML = "";
       chatInput.value = "";
+      fileInput.value = "";
       emojiBar.classList.remove("show");
       authBox.classList.add("hidden");
       chatView.classList.add("hidden");
@@ -552,10 +611,19 @@
           if (activePass) {
             const decrypted = await decryptText(payload.ct, activePass, roomCode);
             if (decrypted === null) {
-              showSystemMessage("🔒 Ek message mila (Alag password ki wajah se locked hai)");
+              showSystemMessage("🔒 Ek message/file mili (Alag password ki wajah se locked hai)");
               return;
             }
-            appendChatMessage(decrypted, payload.name || "Friend", false);
+            try {
+              const obj = JSON.parse(decrypted);
+              if (obj && (obj.kind === "text" || obj.kind === "file")) {
+                appendMessageObj(obj, payload.name || "Friend", false);
+              } else {
+                appendMessageObj({ kind: "text", text: decrypted }, payload.name || "Friend", false);
+              }
+            } catch (e) {
+              appendMessageObj({ kind: "text", text: decrypted }, payload.name || "Friend", false);
+            }
           }
         } catch (e) {}
       });
@@ -573,18 +641,15 @@
       chatInput.focus();
     }
 
-    async function sendChatMessage() {
-      const text = chatInput.value.trim();
-      if (!text || !activeTopic) return;
-      if (!mqttClient || !mqttClient.connected) {
+    async function publishEncrypted(obj) {
+      if (!activeTopic || !mqttClient || !mqttClient.connected) {
         showSystemMessage("Connecting... ek second baad bhejein.");
         return;
       }
-
       const roomCode = activeTopic.split("/").pop();
       let cipherText = "";
       try {
-        cipherText = await encryptText(text, activePass, roomCode);
+        cipherText = await encryptText(JSON.stringify(obj), activePass, roomCode);
       } catch (e) {
         showSystemMessage("Encryption error: Page ko HTTPS (GitHub Pages) se kholein.");
         return;
@@ -602,14 +667,81 @@
 
       mqttClient.publish(activeTopic, payload, { qos: 0 }, (err) => {
         if (!err) {
-          appendChatMessage(text, myName, true);
+          appendMessageObj(obj, myName, true);
         } else {
           showSystemMessage("Send error: " + err.message);
         }
       });
+    }
 
+    async function sendChatMessage() {
+      const text = chatInput.value.trim();
+      if (!text) return;
       chatInput.value = "";
       emojiBar.classList.remove("show");
+      await publishEncrypted({ kind: "text", text });
+    }
+
+    // Compress image so it sends smoothly over MQTT WebSocket
+    function compressImageToDataUrl(file, maxWidth = 640, quality = 0.65) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = (e) => {
+          const img = new Image();
+          img.onload = () => {
+            let w = img.width;
+            let h = img.height;
+            if (w > maxWidth) {
+              h = Math.round((h * maxWidth) / w);
+              w = maxWidth;
+            }
+            const canvas = document.createElement("canvas");
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext("2d");
+            ctx.drawImage(img, 0, 0, w, h);
+            resolve(canvas.toDataURL("image/jpeg", quality));
+          };
+          img.onerror = reject;
+          img.src = e.target.result;
+        };
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+    }
+
+    async function handleFileSelected(file) {
+      if (!file) return;
+      if (file.type.startsWith("image/")) {
+        showSystemMessage("Photo compress karke bhej rahe hain...");
+        try {
+          const dataUrl = await compressImageToDataUrl(file, 640, 0.65);
+          await publishEncrypted({
+            kind: "file",
+            mime: "image/jpeg",
+            fileName: file.name,
+            dataUrl
+          });
+        } catch (err) {
+          showSystemMessage("Photo read error.");
+        }
+      } else {
+        if (file.size > 150 * 1024) {
+          showSystemMessage("File bahut badi hai (max ~150 KB PDF/doc/txt).");
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = async (e) => {
+          await publishEncrypted({
+            kind: "file",
+            mime: file.type || "application/octet-stream",
+            fileName: file.name,
+            dataUrl: e.target.result
+          });
+        };
+        reader.readAsDataURL(file);
+      }
+      fileInput.value = "";
     }
 
     // --- Calculator Logic ---
@@ -682,6 +814,12 @@
       openAuthBox(curRoom);
     });
     document.getElementById("exitBtn").addEventListener("click", backToCalculator);
+    document.getElementById("attachBtn").addEventListener("click", () => fileInput.click());
+    fileInput.addEventListener("change", (e) => {
+      if (e.target.files && e.target.files[0]) {
+        handleFileSelected(e.target.files[0]);
+      }
+    });
     document.getElementById("sendChatBtn").addEventListener("click", sendChatMessage);
     chatInput.addEventListener("keydown", (e) => {
       if (e.key === "Enter") sendChatMessage();
